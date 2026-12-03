@@ -38,6 +38,14 @@
   body: Install the OpenShift Virtualization Operator and verify its deployment.
   quickStartId: install-configure-ocpv-operator
 
+- id: hyperconverged-configuration
+  kind: quickstart
+  topic: setup
+  durationMinutes: 10
+  title: HyperConverged Configuration
+  body: Change a live migration setting, verify that the operator applies it to KubeVirt, and restore the original value.
+  quickStartId: hyperconverged-configuration
+
 - id: install-lvm-storage-operator
   kind: quickstart
   topic: setup

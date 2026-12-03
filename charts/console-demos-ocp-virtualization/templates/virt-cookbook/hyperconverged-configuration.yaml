@@ -1,0 +1,122 @@
+{{- if (index .Values.plugin.quickStarts "hyperconverged-configuration").enabled }}
+apiVersion: console.openshift.io/v1
+kind: ConsoleQuickStart
+metadata:
+  name: hyperconverged-configuration
+  labels:
+    {{- include "console-demos-ocp-virtualization.labels" . | nindent 4 }}
+spec:
+  displayName: HyperConverged Configuration
+  description: Change a live migration setting and verify how the HyperConverged Operator applies it to KubeVirt.
+  durationMinutes: 10
+  tags:
+    - virtualization
+    - kubevirt
+  prerequisites:
+    - OpenShift 4.22 on AWS with OpenShift Virtualization installed in openshift-cnv
+    - An authenticated oc CLI with cluster-admin access
+    - A lab cluster with no active VM migrations or concurrent virtualization configuration changes
+  introduction: |-
+    The HyperConverged resource defines cluster-wide virtualization settings.
+    Its operator applies the relevant configuration to managed resources such as
+    KubeVirt. In this walkthrough, change the maximum number of simultaneous live
+    migrations across the cluster, verify the update in KubeVirt, and restore
+    the starting value. You do not need to create or migrate a VM.
+
+    Use one shell session throughout so it retains the starting value. You can
+    copy the commands into an authenticated terminal or run them in Web Terminal
+    if the Web Terminal Operator is installed.
+
+    Adapted from the [OpenShift Virtualization cookbook](https://redhatquickcourses.github.io/ocp-virt-cookbook/ocp-virt-cookbook/1/vm-configuration/hyperconverged-configuration.html).
+  tasks:
+    - title: Inspect the current configuration
+      description: |-
+        Check the HyperConverged resource and its health conditions.
+
+        `oc -n openshift-cnv get hco kubevirt-hyperconverged`{{"{{execute}}"}}
+
+        `oc -n openshift-cnv get hco kubevirt-hyperconverged -o jsonpath='{range .status.conditions[*]}{.type}={.status}{"\n"}{end}'`{{"{{execute}}"}}
+
+        Continue when the phase is **Running** and the conditions show
+        **Available=True**, **Progressing=False**, and **Degraded=False**.
+
+        Save the original setting and select a different value for the demo.
+        A blank original value means the field was unset.
+
+        ```
+        unset original_limit demo_limit demo_patch
+        if saved_limit=$(oc -n openshift-cnv get hco kubevirt-hyperconverged -o jsonpath='{.spec.virtualization.liveMigrationConfig.parallelMigrationsPerCluster}'); then
+          original_limit=$saved_limit
+          demo_limit=7
+          if [ "$original_limit" = 7 ]; then demo_limit=6; fi
+          printf 'Original limit: %s; demo limit: %s\n' "${original_limit:-unset}" "$demo_limit"
+        fi
+        ```{{"{{execute}}"}}
+
+        Record the original value for recovery if the terminal session closes.
+      review:
+        instructions: Did you confirm that the operator is healthy and record the original limit or its absence?
+        failedTaskHelp: Check your cluster login and confirm OpenShift Virtualization is installed. If the operator is progressing or degraded, wait for it to recover before continuing.
+      summary:
+        success: You confirmed operator health and recorded the starting value.
+        failed: Check the operator and record the starting value before patching.
+    - title: Preview and apply the migration limit
+      description: |-
+        Build a merge patch for the single setting, then ask the API server to
+        validate it with a dry run. Expect the demo limit in the output.
+
+        ```
+        if [ -n "${demo_limit:-}" ]; then
+          demo_patch=$(printf '{"spec":{"virtualization":{"liveMigrationConfig":{"parallelMigrationsPerCluster":%s}}}}' "$demo_limit")
+          oc -n openshift-cnv patch hco kubevirt-hyperconverged --type=merge --patch "$demo_patch" --dry-run=server -o jsonpath='{.spec.virtualization.liveMigrationConfig.parallelMigrationsPerCluster}{"\n"}'
+        else
+          printf 'Record the original limit first.\n' >&2
+        fi
+        ```{{"{{execute}}"}}
+
+        After a successful preview, apply the same patch.
+
+        `oc -n openshift-cnv patch hco kubevirt-hyperconverged --type=merge --patch "${demo_patch:?Run the preview in this shell first}"`{{"{{execute}}"}}
+
+        Read the managed KubeVirt resource. Repeat this command until the
+        limit matches the demo value.
+
+        `oc -n openshift-cnv get kubevirt kubevirt-kubevirt-hyperconverged -o jsonpath='{.spec.configuration.migrations.parallelMigrationsPerCluster}{"\n"}'`{{"{{execute}}"}}
+      review:
+        instructions: Does the managed KubeVirt resource show the demo limit from the preview?
+        failedTaskHelp: Check the patch output for validation errors and allow time for reconciliation. If the value still differs, check the HyperConverged conditions from the first task.
+      summary:
+        success: KubeVirt shows the updated limit.
+        failed: Confirm that the patch succeeded and the operator reconciled it.
+    - title: Restore the original migration limit
+      description: |-
+        Restore the recorded value. When the original field was unset, the
+        merge patch uses JSON null to remove it and restore default behavior.
+
+        ```
+        if [ "${original_limit+x}" = x ]; then
+          restore_patch=$(printf '{"spec":{"virtualization":{"liveMigrationConfig":{"parallelMigrationsPerCluster":%s}}}}' "${original_limit:-null}")
+          oc -n openshift-cnv patch hco kubevirt-hyperconverged --type=merge --patch "$restore_patch"
+        else
+          printf 'Set original_limit to the recorded value first.\n' >&2
+        fi
+        ```{{"{{execute}}"}}
+
+        If the terminal session closed, set `original_limit` to your recorded
+        number, or to an empty string if you recorded **unset**, before running
+        the restore block.
+
+        Verify the original value is back. Expect blank output if it was unset.
+
+        `oc -n openshift-cnv get hco kubevirt-hyperconverged -o jsonpath='{.spec.virtualization.liveMigrationConfig.parallelMigrationsPerCluster}{"\n"}'`{{"{{execute}}"}}
+
+        Repeat the health check from the first task to confirm the operator is
+        available and has finished reconciling.
+      review:
+        instructions: Does the HyperConverged field match its starting value or absence, with the operator healthy?
+        failedTaskHelp: Compare the field to your recorded starting value and check the restore patch output for errors.
+      summary:
+        success: You restored the starting migration configuration.
+        failed: Restore the recorded value and verify operator health before leaving the lab.
+  conclusion: You changed a cluster-wide migration setting, verified the managed KubeVirt configuration, and restored the original setting.
+{{- end }}

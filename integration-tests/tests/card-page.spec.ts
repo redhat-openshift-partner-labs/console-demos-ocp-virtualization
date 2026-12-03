@@ -248,6 +248,17 @@ test.describe('Console plugin cards', () => {
     await expect(page.getByText('Inspect a supplied VM template', { exact: true })).toBeVisible();
   });
 
+  test('opens the HyperConverged Configuration quick start', async ({ page }) => {
+    await page.goto('/console-demos-ocp-virtualization');
+    await page.getByTestId('card-action-hyperconverged-configuration').click();
+    await expect(
+      page.getByRole('heading', { name: 'HyperConverged Configuration', exact: true }),
+    ).toBeVisible();
+    await expect(
+      page.getByText('Inspect the current configuration', { exact: true }),
+    ).toBeVisible();
+  });
+
   test('opens the Cloud-init Fundamentals quick start', async ({ page }) => {
     await page.goto('/console-demos-ocp-virtualization');
     await page.getByTestId('card-action-cloud-init-fundamentals').click();
