@@ -22,7 +22,7 @@ topic. `src/data/topics.ts` defines the five topics:
 | Topic       | Covers                                                                                                  |
 | ----------- | ------------------------------------------------------------------------------------------------------- |
 | Setup       | Installing OpenShift Virtualization and the LVM Storage Operator.                                       |
-| Create VMs  | Creating VMs from the web console, CLI YAML, templates, instance types, cloud-init, and multiple disks. |
+| Create VMs  | Creating VMs from the web console, CLI YAML, templates, instance types, cloud-init, qcow2 imports, and multiple disks. |
 | Operate VMs | virtctl, lifecycle states, cloning, node placement, monitoring, and export and import.                  |
 | Networking  | HTTPS Routes, NetworkPolicy, and static IP addresses.                                                   |
 | Windows     | VirtIO drivers, golden images, and SSH access.                                                          |

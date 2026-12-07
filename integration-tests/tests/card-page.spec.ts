@@ -228,6 +228,15 @@ test.describe('Console plugin cards', () => {
     ).toBeVisible();
   });
 
+  test('opens the qcow2 boot volume import quick start', async ({ page }) => {
+    await page.goto('/console-demos-ocp-virtualization');
+    await page.getByTestId('card-action-import-qcow2-boot-volume').click();
+    await expect(
+      page.getByRole('heading', { name: 'Import a qcow2 boot volume', exact: true }),
+    ).toBeVisible();
+    await expect(page.getByText('Prepare the cluster and image', { exact: true })).toBeVisible();
+  });
+
   test('opens the virtctl basics quick start', async ({ page }) => {
     await page.goto('/console-demos-ocp-virtualization');
     await page.getByTestId('card-action-virtctl-basics').click();

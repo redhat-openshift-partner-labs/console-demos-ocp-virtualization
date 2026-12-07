@@ -67,6 +67,8 @@ plugin:
       enabled: true
     create-vm-cli-yaml:
       enabled: true
+    import-qcow2-boot-volume:
+      enabled: true
     vm-instancetypes-and-preferences:
       enabled: true
     vm-lifecycle-states:
