@@ -73,6 +73,8 @@ plugin:
       enabled: true
     cloning-vms:
       enabled: true
+    hyperconverged-configuration:
+      enabled: true
     cloud-init-fundamentals:
       enabled: true
     vm-monitoring-metrics:
