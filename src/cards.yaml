@@ -14,6 +14,14 @@
   body: Generate, review, and apply a VirtualMachine YAML manifest with the OpenShift CLI.
   quickStartId: create-vm-cli-yaml
 
+- id: import-qcow2-boot-volume
+  kind: quickstart
+  topic: create
+  durationMinutes: 30
+  title: Import a qcow2 boot volume
+  body: Upload a local qcow2 image, create a VM from the imported disk, and verify the guest.
+  quickStartId: import-qcow2-boot-volume
+
 - id: virtctl-basics
   kind: quickstart
   topic: operate

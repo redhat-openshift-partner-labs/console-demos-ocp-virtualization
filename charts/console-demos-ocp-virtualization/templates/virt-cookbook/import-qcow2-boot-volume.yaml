@@ -1,0 +1,260 @@
+# Adapted from the OpenShift Virtualization Cookbook:
+# https://github.com/RedHatQuickCourses/ocp-virt-cookbook/blob/5f6d7a931a6821b408e3feb91717d47c4054212a/modules/vm-lifecycle/pages/import-qcow2-boot-volume.adoc
+#
+# MIT License
+# Copyright (c) 2025 OpenShift Virtualization Cookbook
+#
+# Permission is hereby granted, free of charge, to any person obtaining a copy
+# of this software and associated documentation files (the "Software"), to deal
+# in the Software without restriction, including without limitation the rights
+# to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+# copies of the Software, and to permit persons to whom the Software is
+# furnished to do so, subject to the following conditions:
+#
+# The above copyright notice and this permission notice shall be included in all
+# copies or substantial portions of the Software.
+#
+# THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+# IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+# FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+# AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+# LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+# OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+# SOFTWARE.
+# Workflow checked against the OpenShift 4.22 Virtualization documentation:
+# https://docs.redhat.com/en/documentation/openshift_container_platform/4.22/html/virtualization/creating-virtual-machines
+{{- if (index .Values.plugin.quickStarts "import-qcow2-boot-volume").enabled }}
+apiVersion: console.openshift.io/v1
+kind: ConsoleQuickStart
+metadata:
+  name: import-qcow2-boot-volume
+  labels:
+    {{- include "console-demos-ocp-virtualization.labels" . | nindent 4 }}
+spec:
+  displayName: "Import a qcow2 boot volume"
+  description: "Upload a local qcow2 image, create a VM from the imported disk, and verify the guest."
+  durationMinutes: 30
+  tags:
+    - virtualization
+    - storage
+    - import
+    - qcow2
+  prerequisites:
+    - "OpenShift 4.19+ on AWS with OpenShift Virtualization installed and VM-capable amd64 workers"
+    - "An authenticated oc session and a matching virtctl CLI on the workstation that stores the image"
+    - "Permission to create a project, DataVolumes, PVCs, and VirtualMachines"
+    - "A default AWS EBS StorageClass, sufficient quota for a 10 GiB disk, and access to the CDI upload proxy"
+    - "A reviewed Fedora Cloud Base Generic x86_64 qcow2 image and its verified checksum"
+    - "An SSH key pair for the Fedora guest"
+  introduction: |-
+    Import an existing qcow2 disk from your workstation into OpenShift
+    Virtualization. CDI converts the image as it uploads it to a DataVolume.
+    You will then attach the resulting PVC as a VM boot disk and verify the
+    guest over SSH.
+
+    This focused workflow uses a Fedora Cloud Base Generic x86_64 image on an
+    AWS-based cluster. Download a current image and its checksum from the
+    [Fedora Cloud download page](https://fedoraproject.org/cloud/download),
+    rename the image to `fedora-cloud.qcow2`, and use the Fedora-provided
+    checksum before starting. The disk must be free of secrets and
+    machine-specific configuration.
+
+    Run all commands from one workstation terminal. Console run controls
+    require Web Terminal, and a local image is visible only in the environment
+    where `virtctl` runs. The commands trust the cluster router certificate;
+    do not add `--insecure` unless you understand and accept the TLS risk.
+
+    For alternative HTTP, S3, and registry imports, see the
+    [OpenShift Virtualization cookbook](https://redhatquickcourses.github.io/ocp-virt-cookbook/ocp-virt-cookbook/1/vm-lifecycle/import-qcow2-boot-volume.html).
+  tasks:
+    - title: "Prepare the cluster and image"
+      description: |-
+        Confirm that the cluster, OpenShift Virtualization APIs, CLI tools, and
+        CDI upload endpoint are available:
+
+        `oc whoami`{{"{{execute}}"}}
+
+        `oc get crd virtualmachines.kubevirt.io datavolumes.cdi.kubevirt.io`{{"{{execute}}"}}
+
+        `virtctl version`{{"{{execute}}"}}
+
+        `oc get cdiconfig config -o jsonpath='{.status.uploadProxyURL}{"\n"}'`{{"{{execute}}"}}
+
+        Check the default StorageClass and binding mode. AWS EBS classes such
+        as `gp3-csi` commonly use `WaitForFirstConsumer`:
+
+        `oc get storageclass`{{"{{execute}}"}}
+
+        Put the reviewed Fedora image in the current directory as
+        `fedora-cloud.qcow2`. Verify its published checksum before continuing,
+        then inspect its format and virtual size:
+
+        `ls -lh fedora-cloud.qcow2`{{"{{execute}}"}}
+
+        `qemu-img info fedora-cloud.qcow2`{{"{{execute}}"}}
+
+        If `qemu-img` is unavailable, install it locally or record the virtual
+        size from a trusted source. The 10 GiB request in the next task must be
+        larger than the image's uncompressed virtual size. Increase it if needed.
+      review:
+        instructions: "Are the virtualization APIs, upload endpoint, default StorageClass, reviewed qcow2 image, and its virtual size ready?"
+        failedTaskHelp: "Check your cluster login, OpenShift Virtualization installation, CDI upload endpoint, local image path, checksum, and quota."
+      summary:
+        success: "The cluster and local qcow2 image are ready."
+        failed: "Resolve the missing cluster or image prerequisite before uploading."
+
+    - title: "Create a dedicated project"
+      description: |-
+        Create an isolated project for the imported disk and VM. Stop if the
+        name already exists so you do not alter another user's resources:
+
+        `oc create namespace qcow2-import-demo`{{"{{execute}}"}}
+
+        Confirm that you can create the required resources:
+
+        `oc auth can-i create datavolumes.cdi.kubevirt.io -n qcow2-import-demo`{{"{{execute}}"}}
+
+        `oc auth can-i create virtualmachines.kubevirt.io -n qcow2-import-demo`{{"{{execute}}"}}
+
+        Both authorization checks must return `yes`.
+      review:
+        instructions: "Does the new qcow2-import-demo project exist, with permission to create DataVolumes and VMs?"
+        failedTaskHelp: "Choose an unused project name or ask an administrator for the required project and virtualization permissions."
+      summary:
+        success: "The dedicated import project is ready."
+        failed: "Create an isolated project with the required permissions."
+
+    - title: "Upload the qcow2 image"
+      description: |-
+        Upload the local image to a new 10 GiB DataVolume. `--force-bind`
+        allows the CDI upload pod to start when the default AWS EBS
+        StorageClass uses `WaitForFirstConsumer`:
+
+        ```bash
+        virtctl image-upload dv fedora-imported-disk \
+          --image-path="$PWD/fedora-cloud.qcow2" \
+          --size=10Gi \
+          --namespace=qcow2-import-demo \
+          --force-bind
+        ```{{"{{copy}}"}}
+
+        Keep the terminal open until upload and CDI processing complete. If
+        the virtual size exceeds 10 GiB, delete the failed DataVolume and retry
+        with a larger `--size`. Do not upload an untrusted or unreviewed disk.
+
+        Verify the DataVolume phase and its PVC:
+
+        `oc get datavolume,pvc -n qcow2-import-demo`{{"{{execute}}"}}
+
+        The DataVolume must show `Succeeded` and the PVC must show `Bound`.
+        If the upload stalls, inspect its events and upload pod:
+
+        `oc describe datavolume fedora-imported-disk -n qcow2-import-demo`{{"{{execute}}"}}
+
+        `oc get pods,events -n qcow2-import-demo --sort-by=.metadata.creationTimestamp`{{"{{execute}}"}}
+      review:
+        instructions: "Did fedora-imported-disk reach Succeeded with a Bound PVC?"
+        failedTaskHelp: "Check the image virtual size, quota, upload proxy, router certificate, StorageClass, DataVolume events, and CDI upload pod."
+      summary:
+        success: "The qcow2 image is stored in a ready DataVolume."
+        failed: "Resolve the upload or storage error before creating the VM."
+
+    - title: "Create a VM from the imported disk"
+      description: |-
+        Confirm that the supplied Fedora instance type and preference exist:
+
+        `oc get virtualmachineclusterinstancetype u1.small`{{"{{execute}}"}}
+
+        `oc get virtualmachineclusterpreference fedora`{{"{{execute}}"}}
+
+        Confirm that your SSH public key exists, then generate a VM manifest
+        that attaches the imported PVC and configures the Fedora user:
+
+        `test -s "$HOME/.ssh/id_ed25519.pub" && cat "$HOME/.ssh/id_ed25519.pub"`{{"{{execute}}"}}
+
+        ```bash
+        virtctl create vm \
+          --name=imported-qcow2-vm \
+          --run-strategy=Manual \
+          --instancetype=u1.small \
+          --preference=fedora \
+          --volume-pvc=src:fedora-imported-disk \
+          --user=fedora \
+          --ssh-key="$(cat "$HOME/.ssh/id_ed25519.pub")" \
+          > imported-qcow2-vm.yaml
+        ```{{"{{copy}}"}}
+
+        Review and server-validate the generated manifest before creating it:
+
+        `cat imported-qcow2-vm.yaml`{{"{{execute}}"}}
+
+        `oc create --dry-run=server -n qcow2-import-demo -f imported-qcow2-vm.yaml`{{"{{execute}}"}}
+
+        `oc create -n qcow2-import-demo -f imported-qcow2-vm.yaml`{{"{{execute}}"}}
+
+        Start the VM:
+
+        `virtctl start imported-qcow2-vm -n qcow2-import-demo`{{"{{execute}}"}}
+      review:
+        instructions: "Does imported-qcow2-vm use the imported PVC and your SSH public key, and did it start without validation errors?"
+        failedTaskHelp: "Check the DataVolume, PVC, supplied instance type and preference, SSH key path, generated YAML, quota, and VM events."
+      summary:
+        success: "The VM was created from the imported boot disk and started."
+        failed: "Correct the generated VM configuration before continuing."
+
+    - title: "Verify the imported guest"
+      description: |-
+        Wait for the VM to become ready, then inspect its placement and disk:
+
+        `oc wait virtualmachine/imported-qcow2-vm -n qcow2-import-demo --for=condition=Ready --timeout=10m`{{"{{execute}}"}}
+
+        `oc get vm,vmi,pvc -n qcow2-import-demo -o wide`{{"{{execute}}"}}
+
+        Connect through the OpenShift API with the private key matching the
+        public key supplied earlier:
+
+        `virtctl ssh -i "$HOME/.ssh/id_ed25519" fedora@vm/imported-qcow2-vm -n qcow2-import-demo`{{"{{execute}}"}}
+
+        In the guest, run `cat /etc/os-release` and `lsblk`, then type `exit`.
+        Confirm that the expected Fedora release booted and that the imported
+        disk is the root disk.
+
+        If boot or SSH fails, inspect the VM and namespace events:
+
+        `oc describe vm imported-qcow2-vm -n qcow2-import-demo`{{"{{execute}}"}}
+
+        `oc get events -n qcow2-import-demo --sort-by=.metadata.creationTimestamp`{{"{{execute}}"}}
+      review:
+        instructions: "Is the VM Ready, and did SSH show the expected Fedora release and imported root disk?"
+        failedTaskHelp: "Check VM events, image architecture and integrity, cloud-init support, preference compatibility, node capacity, and the SSH key pair."
+      summary:
+        success: "The imported Fedora guest booted and its disk was verified."
+        failed: "Resolve the guest boot or access problem before cleanup."
+
+    - title: "Clean up the demo"
+      description: |-
+        The project contains the VM and the only cluster copy of the uploaded
+        image. Back up anything you need first. After confirming the project
+        name, remove all demo resources:
+
+        `oc get vm,datavolume,pvc -n qcow2-import-demo`{{"{{execute}}"}}
+
+        `oc delete namespace qcow2-import-demo`{{"{{execute}}"}}
+
+        Remove the generated manifest from your workstation if it is no longer
+        needed. Keep the reviewed source qcow2 image according to your retention
+        and security policy.
+      review:
+        instructions: "Did you preserve anything needed and delete only the qcow2-import-demo project?"
+        failedTaskHelp: "Verify the project name and backups before deletion, then check namespace finalizers if termination stalls."
+      summary:
+        success: "The temporary project and imported cluster disk were removed."
+        failed: "Review the project contents and remove the demo resources when safe."
+  conclusion: |-
+    You verified a local Fedora qcow2 image, uploaded it to a CDI DataVolume,
+    created a VM that boots from the imported PVC, connected with an SSH key,
+    and removed the temporary resources. Use HTTP, S3, or registry imports for
+    repeatable bulk migrations, and retain checksum, security, and sizing checks
+    for every imported image.
+  nextQuickStart: []
+{{- end }}
