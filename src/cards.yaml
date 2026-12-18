@@ -46,6 +46,13 @@
   body: Install and configure LVM storage on a cluster with a spare local disk.
   quickStartId: install-lvm-storage-operator
 
+- id: odf-ceph-storage
+  kind: quickstart
+  topic: setup
+  durationMinutes: 45
+  title: Configure OpenShift Data Foundation for OpenShift Virtualization
+  body: Install OpenShift Data Foundation, create a Ceph StorageCluster, verify RBD and CephFS storage, and deploy test workloads for OpenShift Virtualization.
+
 - id: create-vm-web-console
   kind: quickstart
   topic: create

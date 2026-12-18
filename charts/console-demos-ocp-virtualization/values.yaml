@@ -79,6 +79,8 @@ plugin:
       enabled: true
     install-qemu-guest-agent:
       enabled: true
+    odf-ceph-storage:
+      enabled: true
   jobs:
     patchConsoles:
       enabled: true

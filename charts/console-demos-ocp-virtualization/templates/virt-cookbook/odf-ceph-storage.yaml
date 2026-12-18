@@ -1,0 +1,552 @@
+{{- if (index .Values.plugin.quickStarts "odf-ceph-storage").enabled }}
+apiVersion: console.openshift.io/v1
+kind: ConsoleQuickStart
+metadata:
+  name: odf-ceph-storage
+  labels:
+    {{- include "console-demos-ocp-virtualization.labels" . | nindent 4 }}
+spec:
+  displayName: "Configure OpenShift Data Foundation for OpenShift Virtualization"
+  description: >-
+    Install OpenShift Data Foundation, create a Ceph-backed StorageCluster,
+    verify RBD and CephFS storage, and deploy test workloads for OpenShift
+    Virtualization.
+  durationMinutes: 45
+  tags:
+    - storage
+    - odf
+    - ceph
+    - virtualization
+  prerequisites:
+    - "OpenShift Container Platform 4.21 or later"
+    - "OpenShift Virtualization add-on"
+    - "At least three worker nodes"
+    - "Cluster-admin privileges"
+    - "A dynamic StorageClass such as gp3-csi, or local raw block devices"
+    - "At least 16 GiB RAM and 8 CPU cores per worker node"
+    - "Access to the oc and virtctl command-line tools"
+  introduction: |-
+    OpenShift Data Foundation (ODF) with Ceph provides highly available,
+    distributed storage for OpenShift Virtualization. Ceph RBD provides
+    high-performance ReadWriteOnce block storage for VM boot disks, while
+    CephFS provides ReadWriteMany shared storage for data and migration use
+    cases.
+
+    This Quick Start installs the ODF operator, creates a StorageCluster,
+    verifies the generated StorageClasses, tests both RBD and CephFS
+    provisioning, and deploys a test VM backed by Ceph storage.
+
+    **Important:** ODF requires three or more worker nodes for Ceph quorum.
+    Single-node and two-node clusters are not supported by this example.
+    If all worker nodes are in one availability zone, use
+    `flexibleScaling: true` as shown below.
+  tasks:
+    - title: "Prepare worker nodes"
+      description: |-
+        Identify at least three worker nodes that will host ODF storage
+        components and label them for OpenShift Data Foundation.
+
+        List the worker nodes:
+
+        `oc get nodes --selector='!node-role.kubernetes.io/master'`{{"{{execute}}"}}
+
+        Label three worker nodes. Replace the placeholders with real node names:
+
+        `oc label node <worker-node-1> cluster.ocs.openshift.io/openshift-storage=''`{{"{{execute}}"}}
+
+        `oc label node <worker-node-2> cluster.ocs.openshift.io/openshift-storage=''`{{"{{execute}}"}}
+
+        `oc label node <worker-node-3> cluster.ocs.openshift.io/openshift-storage=''`{{"{{execute}}"}}
+
+        Verify the labels:
+
+        `oc get nodes -l cluster.ocs.openshift.io/openshift-storage`{{"{{execute}}"}}
+
+        Ensure the selected nodes have sufficient CPU and memory. Do not use
+        control-plane-only nodes unless your cluster topology explicitly allows
+        scheduling storage there.
+      review:
+        instructions: >-
+          Are at least three worker nodes labeled
+          cluster.ocs.openshift.io/openshift-storage?
+        failedTaskHelp: >-
+          Label three suitable worker nodes and verify them with
+          `oc get nodes -l cluster.ocs.openshift.io/openshift-storage`.
+      summary:
+        success: "Three worker nodes are prepared for ODF."
+        failed: "The required storage nodes are not ready."
+
+    - title: "Create the ODF namespace and OperatorGroup"
+      description: |-
+        Create the namespace in which the ODF operator and Ceph resources will
+        run.
+
+        Save the following as `odf-namespace.yaml`:
+
+        ```yaml
+        apiVersion: v1
+        kind: Namespace
+        metadata:
+          name: openshift-storage
+          labels:
+            openshift.io/cluster-monitoring: "true"
+        ```{{"{{copy}}"}}
+
+        Create the namespace:
+
+        `oc apply -f odf-namespace.yaml`{{"{{execute}}"}}
+
+        You must create an OperatorGroup before you can install an operator into the namespace.
+        Copy the operator group below and save it as `odf-operatorgroup.yaml`:
+
+        ```yaml
+        apiVersion: operators.coreos.com/v1
+        kind: OperatorGroup
+        metadata:
+          name: openshift-storage
+          namespace: openshift-storage
+        spec:
+          targetNamespaces:
+            - openshift-storage
+        ```{{"{{copy}}"}}
+
+        Create the OperatorGroup:
+
+        `oc apply -f odf-operatorgroup.yaml`{{"{{execute}}"}}
+
+        Check for the OperatorGroup in the `openshift-storage` namespace:
+
+        `oc get operatorgroup openshift-storage -n openshift-storage`{{"{{execute}}"}}
+      review:
+        instructions: >-
+          Does the openshift-storage namespace and its OperatorGroup exist?
+        failedTaskHelp: >-
+          Check both resources with `oc get namespace openshift-storage` and
+          `oc get operatorgroup -n openshift-storage`.
+      summary:
+        success: "The ODF namespace and OperatorGroup exist."
+        failed: "The ODF namespace setup is incomplete."
+
+    - title: "Install the OpenShift Data Foundation Operator"
+      description: |-
+        Install the ODF operator from the Red Hat Operators catalog. The
+        example here uses the `stable-5.0` channel. Choose the channel that
+        matches your OpenShift version.
+
+        Copy the operator Subscription below and save it as `odf-subscription.yaml`:
+
+        ```yaml
+        apiVersion: operators.coreos.com/v1alpha1
+        kind: Subscription
+        metadata:
+          name: odf-operator
+          namespace: openshift-storage
+        spec:
+          channel: stable-5.0
+          name: odf-operator
+          source: redhat-operators
+          sourceNamespace: openshift-marketplace
+        ```{{"{{copy}}"}}
+
+        Apply the subscription:
+
+        `oc apply -f odf-subscription.yaml`{{"{{execute}}"}}
+
+        Wait for the operator CSV to reach `Succeeded`:
+
+        `oc get csv -n openshift-storage -w`{{"{{execute}}"}}
+      review:
+        instructions: >-
+          Is the ODF ClusterServiceVersion in the `Succeeded` phase?
+        failedTaskHelp: >-
+          Inspect the CSV, subscription, and operator events with
+          `oc get csv,subscription -n openshift-storage`.
+      summary:
+        success: "The ODF operator is installed."
+        failed: "The ODF operator is not ready yet."
+
+    - title: "Create the Ceph StorageCluster"
+      description: |-
+        Create a StorageCluster using a dynamic StorageClass for the ODF backing
+        devices. Replace `gp3-csi` with a StorageClass available in your cluster.
+
+        **NOTE**: For bare-metal clusters with local disks, install the Local Storage
+        Operator first and use its local block StorageClass instead.
+
+        Copy and save the following example as `storagecluster.yaml`:
+
+        ```yaml
+        apiVersion: ocs.openshift.io/v1
+        kind: StorageCluster
+        metadata:
+          name: ocs-storagecluster
+          namespace: openshift-storage
+        spec:
+          flexibleScaling: true
+          enableCephTools: true
+          storageDeviceSets:
+            - name: ocs-deviceset-gp3-csi
+              count: 1
+              portable: true
+              replica: 3
+              resources:
+                requests:
+                  cpu: "1"
+                  memory: 5Gi
+                limits:
+                  cpu: "2"
+                  memory: 5Gi
+              placement:
+                nodeAffinity:
+                  requiredDuringSchedulingIgnoredDuringExecution:
+                    nodeSelectorTerms:
+                      - matchExpressions:
+                          - key: cluster.ocs.openshift.io/openshift-storage
+                            operator: In
+                            values:
+                              - ""
+                tolerations:
+                  - effect: NoSchedule
+                    key: node.ocs.openshift.io/storage
+                    operator: Equal
+                    value: "true"
+              dataPVCTemplate:
+                spec:
+                  accessModes:
+                    - ReadWriteOnce
+                  resources:
+                    requests:
+                      storage: 512Gi
+                  storageClassName: gp3-csi
+                  volumeMode: Block
+          managedResources:
+            cephBlockPools: {}
+            cephFilesystems: {}
+            cephObjectStoreUsers: {}
+            cephObjectStores: {}
+        ```{{"{{copy}}"}}
+
+        Apply the StorageCluster:
+
+        `oc apply -f storagecluster.yaml`{{"{{execute}}"}}
+
+        **NOTE**: `flexibleScaling: true` is important when all worker nodes
+        are in the same availability zone. It makes the failure domain `host`
+        instead of `zone` and helps prevent placement groups from becoming
+        `undersized+peered`.
+
+        Verify that the storagecluster exists in the proper namespace:
+
+        `oc get storagecluster ocs-storagecluster -n openshift-storage `{{"{{execute}}"}}
+      review:
+        instructions: >-
+          Does the `ocs-storagecluster` resource exist in openshift-storage?
+        failedTaskHelp: >-
+          Inspect the resource and events with
+          `oc describe storagecluster ocs-storagecluster -n openshift-storage`.
+      summary:
+        success: "The Ceph StorageCluster configuration was created."
+        failed: "The Ceph StorageCluster was not created successfully."
+
+    - title: "Wait for the StorageCluster to become ready"
+      description: |-
+        Monitor the StorageCluster while ODF deploys Ceph and its supporting
+        components.
+
+        `oc get storagecluster ocs-storagecluster -n openshift-storage -w`{{"{{execute}}"}}
+
+        List the ODF pods:
+
+        `oc get pods -n openshift-storage`{{"{{execute}}"}}
+
+        The StorageCluster should eventually report `Ready`. This commonly takes
+        five to ten minutes, depending on the cluster and backing storage.
+      review:
+        instructions: >-
+          Does the StorageCluster report `Ready`, with its ODF pods running?
+        failedTaskHelp: >-
+          Review StorageCluster conditions and events with
+          `oc describe storagecluster ocs-storagecluster -n openshift-storage`.
+      summary:
+        success: "The ODF StorageCluster is ready."
+        failed: "The ODF StorageCluster still needs time or troubleshooting."
+
+    - title: "Verify the ODF StorageClasses"
+      description: |-
+        Confirm that ODF created the StorageClasses required for block and file
+        storage.
+
+        `oc get storageclass | grep ocs`{{"{{execute}}"}}
+
+        Expected classes include:
+
+        ```
+        ocs-storagecluster-ceph-rbd
+        ocs-storagecluster-ceph-rbd-virtualization
+        ocs-storagecluster-cephfs
+        ```
+
+        Each class is briefly explained below:
+
+        * Ceph RBD is block storage for VM boot disks and databases.
+        * CephFS is a shared filesystem that supports ReadWriteMany.
+        * The virtualization class is created when OpenShift Virtualization is installed alongside ODF.
+      review:
+        instructions: >-
+          Do the expected Ceph RBD and CephFS StorageClasses exist?
+        failedTaskHelp: >-
+          Check the StorageCluster status and ODF operator logs before retrying.
+      summary:
+        success: "The ODF StorageClasses are available."
+        failed: "One or more expected StorageClasses are missing."
+
+    - title: "Configure the default StorageClass"
+      description: |-
+        Make the Ceph RBD StorageClass the default for VM boot disks and other
+        dynamically provisioned volumes.
+
+        First inspect existing defaults:
+
+        `oc get storageclass -o jsonpath='{.items[?(@.metadata.annotations.storageclass\.kubernetes\.io/is-default-class=="true")].metadata.name}'`{{"{{execute}}"}}
+
+        If another StorageClass is default, remove its annotation. Replace
+        `<existing-default-sc>` with the actual name:
+
+        `oc patch storageclass <existing-default-sc> -p '{"metadata":{"annotations":{"storageclass.kubernetes.io/is-default-class":null}}}'`{{"{{execute}}"}}
+
+        Set the Ceph RBD class as default:
+
+        `oc patch storageclass ocs-storagecluster-ceph-rbd -p '{"metadata":{"annotations":{"storageclass.kubernetes.io/is-default-class":"true"}}}'`{{"{{execute}}"}}
+
+        Verify the result:
+
+        `oc get storageclass | grep '(default)'`{{"{{execute}}"}}
+      review:
+        instructions: >-
+          Is `ocs-storagecluster-ceph-rbd` the only StorageClass marked
+          `(default)`?
+        failedTaskHelp: >-
+          Inspect StorageClass annotations and remove the default annotation
+          from any class that should not be default.
+      summary:
+        success: "Ceph RBD is configured as the default StorageClass."
+        failed: "The default StorageClass still needs configuration."
+
+    - title: "Test RBD and CephFS provisioning"
+      description: |-
+        Create one ReadWriteOnce PVC on Ceph RBD and one ReadWriteMany PVC on
+        CephFS to verify both storage types.
+
+        First, create a namespace to house the test workloads:
+
+        `oc create namespace odf-ceph-demo`{{"{{execute}}"}}
+
+        Copy and save the following PersistentVolumeClaim as `test-rbd-pvc.yaml`:
+
+        ```yaml
+        apiVersion: v1
+        kind: PersistentVolumeClaim
+        metadata:
+          name: test-rbd-pvc
+          namespace: odf-ceph-demo
+        spec:
+          accessModes:
+            - ReadWriteOnce
+          resources:
+            requests:
+              storage: 1Gi
+          storageClassName: ocs-storagecluster-ceph-rbd
+        ```{{"{{copy}}"}}
+
+        Apply the PVC for Ceph RBD:
+
+        `oc apply -f test-rbd-pvc.yaml`{{"{{execute}}"}}
+
+        Copy and save the CephFS PVC below as `test-cephfs-pvc.yaml`:
+
+        ```yaml
+        apiVersion: v1
+        kind: PersistentVolumeClaim
+        metadata:
+          name: test-cephfs-pvc
+          namespace: odf-ceph-demo
+        spec:
+          accessModes:
+            - ReadWriteMany
+          resources:
+            requests:
+              storage: 1Gi
+          storageClassName: ocs-storagecluster-cephfs
+        ```{{"{{copy}}"}}
+
+        Apply the CephFS PVC to the cluster:
+
+        `oc apply -f test-cephfs-pvc.yaml`{{"{{execute}}"}}
+
+        Watch the PVCs and wait for both to become `Bound`:
+
+        `oc get pvc -n odf-ceph-demo -w`{{"{{execute}}"}}
+      review:
+        instructions: >-
+          Did both test PVCs become `Bound` using their expected StorageClasses?
+        failedTaskHelp: >-
+          Use `oc describe pvc` and inspect events on the StorageCluster and
+          CSI provisioner pods.
+      summary:
+        success: "RBD and CephFS successfully provisioned PVCs."
+        failed: "One or both test PVCs are not bound."
+
+    - title: "Deploy a test VM with Ceph storage"
+      description: |-
+        Deploy a halted Fedora VM whose boot disk is imported into a Ceph RBD
+        DataVolume.
+
+        Copy and save the following VirtualMachine as `test-vm-odf.yaml`:
+
+        ```yaml
+        apiVersion: kubevirt.io/v1
+        kind: VirtualMachine
+        metadata:
+          name: test-vm-odf
+          namespace: odf-ceph-demo
+        spec:
+          instancetype:
+            name: u1.small
+          preference:
+            name: fedora
+          runStrategy: Halted
+          template:
+            metadata:
+              labels:
+                kubevirt.io/vm: test-vm-odf
+            spec:
+              domain:
+                devices:
+                  disks:
+                    - disk: {}
+                      name: boot-disk
+                  interfaces:
+                    - masquerade: {}
+                      name: default
+              networks:
+                - name: default
+                  pod: {}
+              volumes:
+                - name: boot-disk
+                  dataVolume:
+                    name: test-vm-odf-boot
+          dataVolumeTemplates:
+            - apiVersion: cdi.kubevirt.io/v1beta1
+              kind: DataVolume
+              metadata:
+                name: test-vm-odf-boot
+              spec:
+                source:
+                  registry:
+                    url: docker://quay.io/containerdisks/fedora:latest
+                storage:
+                  accessModes:
+                    - ReadWriteOnce
+                  resources:
+                    requests:
+                      storage: 10Gi
+                  storageClassName: ocs-storagecluster-ceph-rbd
+        ```{{"{{copy}}"}}
+
+        Apply the VM and watch the DataVolume import:
+
+        `oc apply -f test-vm-odf.yaml`{{"{{execute}}"}}
+
+        `oc get dv test-vm-odf-boot -n odf-ceph-demo -w`{{"{{execute}}"}}
+
+        After the DataVolume is ready, start and verify the VM:
+
+        `virtctl start test-vm-odf -n odf-ceph-demo`{{"{{execute}}"}}
+
+        `oc get vm test-vm-odf -n odf-ceph-demo -w`{{"{{execute}}"}}
+      review:
+        instructions: >-
+          Did the DataVolume become ready and did `test-vm-odf` start
+          successfully?
+        failedTaskHelp: >-
+          Inspect the DataVolume and VM with `oc describe dv test-vm-odf-boot`
+          and `oc describe vm test-vm-odf`.
+      summary:
+        success: "A VM boot disk was provisioned on Ceph RBD."
+        failed: "The test VM did not start successfully."
+
+    - title: "Understand access modes and monitor Ceph"
+      description: |-
+        To summarize each use case:
+
+        * Use Ceph RBD for high-performance RWO VM boot disks. KubeVirt supports
+        live migration with Ceph RBD by handing the block device between nodes.
+        * Use CephFS for RWX shared data, logs, and configuration that multiple
+        nodes must mount simultaneously.
+
+        View the ODF health status:
+
+        `oc get cephcluster -n openshift-storage -o jsonpath='{.items[0].status.ceph.health}'`{{"{{execute}}"}}
+
+        Confirm the Ceph toolbox is running:
+
+        `oc get pods -n openshift-storage -l app=rook-ceph-tools`{{"{{execute}}"}}
+
+        Check overall health, OSD status, and capacity:
+
+        `oc rsh -n openshift-storage deployment/rook-ceph-tools ceph status`{{"{{execute}}"}}
+
+        `oc rsh -n openshift-storage deployment/rook-ceph-tools ceph osd status`{{"{{execute}}"}}
+
+        `oc rsh -n openshift-storage deployment/rook-ceph-tools ceph df`{{"{{execute}}"}}
+
+        **NOTE**: You can also open the OpenShift console and select **Storage -> Data
+        Foundation** to view capacity, performance, and alerts.
+      review:
+        instructions: >-
+          Does Ceph report a healthy cluster and do the toolbox and OSDs show
+          expected status?
+        failedTaskHelp: >-
+          Run `ceph health detail` and inspect ODF pods and events for warnings.
+      summary:
+        success: "You verified Ceph health and learned the RWO/RWX tradeoffs."
+        failed: "Ceph health still needs attention."
+
+    - title: "Clean up test resources"
+      description: |-
+        Delete all of the test resources by removing the namespace:
+
+        `oc delete namespace odf-ceph-demo`{{"{{execute}}"}}
+
+        **NOTE**: This does not remove ODF or its StorageClasses.
+
+        **WARNING**: Do not delete the `ocs-storagecluster` unless you intend to
+        remove ODF storage and accept data loss for workloads using it.
+      review:
+        instructions: >-
+          Were the `odf-ceph-demo` namespace removed successfully?
+        failedTaskHelp: >-
+          Check the resources within the namespace using `oc get vm,dv,pvc -n odf-ceph-demo`
+          to see if a resource is stuck, which will block deletion of the namespace.
+      summary:
+        success: "The test resources were cleaned up safely."
+        failed: "Some test resources still exist."
+  conclusion: |-
+    Congratulations! You've successfully just:
+
+    * Installed OpenShift Data Foundation.
+    * Created both Ceph RBD and CephFS storage.
+    * Configured a default StorageClass.
+    * Tested provisioning of Ceph PersistentVolumes.
+    * Deployed a VM using a Ceph-backed DataVolume.
+
+    A few things to remember:
+
+    * Use Ceph RBD for VM boot disks and other high-performance RWO workloads.
+    * Use CephFS when multiple nodes need concurrent RWX access.
+    * Monitor the ODF dashboard and Ceph health before deploying production VMs.
+
+    For bare-metal deployments, see the
+    [ODF bare-metal deployment guide](https://docs.redhat.com/en/documentation/red_hat_openshift_data_foundation/5.0/html/deploying_openshift_data_foundation_using_bare_metal_infrastructure).
+  nextQuickStart: []
+{{- end }}
