@@ -118,6 +118,14 @@
   body: Install OpenSSH on a Windows VM, fix the firewall profile, expose port 22 with a Service, and connect with password or SSH keys.
   quickStartId: ssh-access-windows-vms
 
+- id: remote-access-linux-vms
+  kind: quickstart
+  topic: networking
+  durationMinutes: 35
+  title: Remote Access to Linux VMs
+  body: Learn six ways to access a Linux VM, from the serial console and VNC to SSH over a secondary network.
+  quickStartId: remote-access-linux-vm
+
 - id: network-policies-vms
   kind: quickstart
   topic: networking

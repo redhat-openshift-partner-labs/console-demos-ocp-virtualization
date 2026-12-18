@@ -79,6 +79,8 @@ plugin:
       enabled: true
     install-qemu-guest-agent:
       enabled: true
+    remote-access-linux-vms:
+      enabled: true
   jobs:
     patchConsoles:
       enabled: true
